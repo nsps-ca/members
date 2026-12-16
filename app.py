@@ -262,7 +262,7 @@ def list_drive_files(drive, folder_id):
     return files, trail
 
 
-@app.get("/files")
+@app.get("/files/")
 @login_required
 def listing():
     drive = drive_service()
@@ -380,4 +380,5 @@ if __name__ == "__main__":
         sys.exit(test_listing())
 
     app.config.update(SESSION_COOKIE_SAMESITE="None", SESSION_COOKIE_SECURE=True)
+    app.url_map.strict_slashes = False
     app.run(debug=True, port=8000, host="localhost")
