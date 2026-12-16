@@ -2,6 +2,7 @@ import io
 import os
 import re
 import secrets
+import sys
 from itertools import chain
 from urllib.parse import quote, urlencode
 from functools import wraps
@@ -57,10 +58,13 @@ CLIENT_SECRET = os.getenv("SLACK_CLIENT_SECRET")
 SLACK_REDIRECT_URI = os.getenv("SLACK_REDIRECT_URI")
 GOOGLE_DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID")
 
-assert app.secret_key, "FLASK_SECRET_KEY is not defined"
-assert CLIENT_ID, "SLACK_CLIENT_ID is not defined"
-assert CLIENT_SECRET, "SLACK_CLIENT_SECRET is not defined"
-assert SLACK_REDIRECT_URI, "SLACK_REDIRECT_URI is not defined"
+TEST_MODE = "--test" in sys.argv[1:]
+
+if not TEST_MODE:
+    assert app.secret_key, "FLASK_SECRET_KEY is not defined"
+    assert CLIENT_ID, "SLACK_CLIENT_ID is not defined"
+    assert CLIENT_SECRET, "SLACK_CLIENT_SECRET is not defined"
+    assert SLACK_REDIRECT_URI, "SLACK_REDIRECT_URI is not defined"
 
 SIZE_UNITS = ("B", "KB", "MB", "GB", "TB", "PB")
 
@@ -209,6 +213,55 @@ def callback():
     return redirect(url_for("listing"))
 
 
+class DriveNotFound(Exception):
+    pass
+
+
+def list_drive_files(drive, folder_id):
+    """Return (files, trail) for folder_id, or the whole drive when it is None."""
+    trail = []
+    if folder_id:
+        chain = folder_chain(drive, folder_id)
+        if not chain:
+            raise DriveNotFound
+        # The configured root is what the Home crumb already links to.
+        if GOOGLE_DRIVE_FOLDER_ID and chain[-1]["id"] == GOOGLE_DRIVE_FOLDER_ID:
+            chain.pop()
+        trail = chain[::-1]
+
+    query = "trashed = false"
+    if folder_id:
+        query = f"'{folder_id}' in parents and {query}"
+
+    files, page_token = [], None
+    while True:
+        page = (
+            drive.files()
+            .list(
+                q=query,
+                pageSize=100,
+                pageToken=page_token,
+                orderBy="name_natural",
+                fields="nextPageToken, files(id, name, mimeType, modifiedTime, size)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        files += page.get("files", [])
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            break
+
+    for file in files:
+        file["is_folder"] = file.get("mimeType") == FOLDER_MIME
+
+    # Drive has no "folders first" sort key, so group folders before files here, mirroring
+    # the Drive web UI's ordering of each group by name.
+    files.sort(key=lambda file: (not file["is_folder"], natural_key(file["name"])))
+    return files, trail
+
+
 @app.get("/files")
 @login_required
 def listing():
@@ -219,51 +272,14 @@ def listing():
     if folder_id and not DRIVE_ID_RE.fullmatch(folder_id):
         abort(404)
 
-    trail = []
     try:
-        if folder_id:
-            chain = folder_chain(drive, folder_id)
-            if not chain:
-                abort(404)
-            # The configured root is what the Home crumb already links to.
-            if GOOGLE_DRIVE_FOLDER_ID and chain[-1]["id"] == GOOGLE_DRIVE_FOLDER_ID:
-                chain.pop()
-            trail = chain[::-1]
-
-        query = "trashed = false"
-        if folder_id:
-            query = f"'{folder_id}' in parents and {query}"
-
-        files, page_token = [], None
-        while True:
-            page = (
-                drive.files()
-                .list(
-                    q=query,
-                    pageSize=100,
-                    pageToken=page_token,
-                    orderBy="name_natural",
-                    fields="nextPageToken, files(id, name, mimeType, modifiedTime, size)",
-                    supportsAllDrives=True,
-                    includeItemsFromAllDrives=True,
-                )
-                .execute()
-            )
-            files += page.get("files", [])
-            page_token = page.get("nextPageToken")
-            if not page_token:
-                break
+        files, trail = list_drive_files(drive, folder_id)
+    except DriveNotFound:
+        abort(404)
     except HttpError as e:
         if e.resp.status == 404:
             abort(404)
         return f"Google Drive error: {e}", 502
-
-    for file in files:
-        file["is_folder"] = file.get("mimeType") == FOLDER_MIME
-
-    # Drive has no "folders first" sort key, so group folders before files here, mirroring
-    # the Drive web UI's ordering of each group by name.
-    files.sort(key=lambda file: (not file["is_folder"], natural_key(file["name"])))
 
     return render_template(
         "files.html", user=session.get("user"), files=files, trail=trail
@@ -337,6 +353,31 @@ def logout():
     return redirect(url_for("index"))
 
 
+def test_listing():
+    print("Testing listing of Google Drive folder 👇", file=sys.stderr)
+    folder_id = GOOGLE_DRIVE_FOLDER_ID
+    if folder_id and not DRIVE_ID_RE.fullmatch(folder_id):
+        print("GOOGLE_DRIVE_FOLDER_ID is not a valid Drive folder id", file=sys.stderr)
+        return 1
+
+    try:
+        files, _ = list_drive_files(drive_service(), folder_id)
+    except DriveNotFound:
+        print(f"Folder not found: {folder_id}", file=sys.stderr)
+        return 1
+    except HttpError as e:
+        print(f"Google Drive error: {e}", file=sys.stderr)
+        return 1
+
+    for file in files:
+        suffix = "/" if file["is_folder"] else ""
+        print(f" {file['name']}{suffix}")
+    return 0
+
+
 if __name__ == "__main__":
+    if TEST_MODE:
+        sys.exit(test_listing())
+
     app.config.update(SESSION_COOKIE_SAMESITE="None", SESSION_COOKIE_SECURE=True)
     app.run(debug=True, port=8000, host="localhost")

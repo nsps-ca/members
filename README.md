@@ -43,3 +43,13 @@ python app.py
 
 That's it. Since this app maintains no state or information, it can be run on any server that allows Python to run.
 
+To verify the Google Drive connection without starting the web app or logging in with Slack, run:
+
+```
+python app.py --test
+```
+
+This lists the files in the configured folder (folders are shown with a trailing `/`) and exits.
+
+The [Test Listing](.github/workflows/test-listing.yml) workflow runs the same command on GitHub Actions. Add `GOOGLE_SERVICE_ACCOUNT_JSON` (the contents of `service-account.json`) and `GOOGLE_DRIVE_FOLDER_ID` as repository secrets for it to connect to Drive.
+
