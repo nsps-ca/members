@@ -374,6 +374,10 @@ def test_listing():
         print(f" {file['name']}{suffix}")
     return 0
 
+@app.errorhandler(404)
+def not_found(e):
+    return render_template("404.html")
+
 
 if __name__ == "__main__":
     if TEST_MODE:
@@ -381,4 +385,4 @@ if __name__ == "__main__":
 
     app.config.update(SESSION_COOKIE_SAMESITE="None", SESSION_COOKIE_SECURE=True)
     app.url_map.strict_slashes = False
-    app.run(debug=True, port=8000, host="localhost")
+    app.run(debug=False, port=8000, host="localhost")
