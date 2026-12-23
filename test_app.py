@@ -9,7 +9,7 @@ TEST_ENV = {
     "SLACK_CLIENT_ID": "test-client-id",
     "SLACK_CLIENT_SECRET": "test-client-secret",
     "SLACK_REDIRECT_URI": "https://example.com/callback",
-    "GOOGLE_DRIVE_MEMBER_ID": "root-folder",
+    "GOOGLE_DRIVE_UPLOAD_ID": "root-folder",
 }
 
 with mock.patch.dict(os.environ, TEST_ENV), mock.patch(
@@ -334,13 +334,13 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_missing_root_folder_returns_404(self):
-        with mock.patch.object(app, "GOOGLE_DRIVE_MEMBER_ID", None):
+        with mock.patch.object(app, "GOOGLE_DRIVE_UPLOAD_ID", None):
             response = self.post_upload(make_client())
 
         self.assertEqual(response.status_code, 404)
 
     def test_oversized_file_returns_413(self):
-        with mock.patch.object(app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"):
+        with mock.patch.object(app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"):
             response = self.post_upload(
                 make_client(),
                 filename="photo.jpg",
@@ -352,7 +352,7 @@ class UploadTests(unittest.TestCase):
     def test_exact_size_limit_is_allowed(self):
         drive = object()
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
@@ -381,7 +381,7 @@ class UploadTests(unittest.TestCase):
             return {"id": "file1", "name": "photo.jpg"}
 
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
@@ -409,7 +409,7 @@ class UploadTests(unittest.TestCase):
             return {"id": "file1"}
 
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(app, "upload_file", side_effect=fake_upload):
@@ -427,7 +427,7 @@ class UploadTests(unittest.TestCase):
             return {"id": "file1"}
 
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(app, "upload_file", side_effect=fake_upload):
@@ -442,7 +442,7 @@ class UploadTests(unittest.TestCase):
         drive = object()
 
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
@@ -456,7 +456,7 @@ class UploadTests(unittest.TestCase):
         drive = object()
 
         with mock.patch.object(
-            app, "GOOGLE_DRIVE_MEMBER_ID", "folder123"
+            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
         ), mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(

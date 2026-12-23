@@ -32,4 +32,5 @@ jobs:
         env:
           GOOGLE_DRIVE_MEMBER_ID: ${{ secrets.GOOGLE_DRIVE_MEMBER_ID }}
           GOOGLE_DRIVE_UPLOAD_TEST_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_TEST_ID }}
+          GOOGLE_DRIVE_UPLOAD_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_ID }}
         run: python api.py

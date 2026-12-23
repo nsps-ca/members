@@ -28,7 +28,7 @@ from api import (
     DRIVE_ID_RE,
     DRIVE_SERVICES,
     DriveNotFound,
-    GOOGLE_DRIVE_MEMBER_ID,
+    GOOGLE_DRIVE_UPLOAD_ID,
     HttpError,
     attachment_header,
     drive_chunks,
@@ -195,7 +195,7 @@ def upload():
     if len(data) > MAX_UPLOAD_SIZE:
         abort(413)
 
-    if not GOOGLE_DRIVE_MEMBER_ID:
+    if not GOOGLE_DRIVE_UPLOAD_ID:
         abort(404)
 
     try:
@@ -206,7 +206,7 @@ def upload():
             upload_file(
                 DRIVE_SERVICES["file-upload"],
                 path,
-                parent_id=GOOGLE_DRIVE_MEMBER_ID,
+                parent_id=GOOGLE_DRIVE_UPLOAD_ID,
             )
     except DriveNotFound:
         abort(404)

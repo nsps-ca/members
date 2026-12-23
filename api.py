@@ -16,6 +16,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 DRIVE_UPLOAD_SCOPES = ["https://www.googleapis.com/auth/drive"]
 GOOGLE_DRIVE_MEMBER_ID = os.getenv("GOOGLE_DRIVE_MEMBER_ID")
+GOOGLE_DRIVE_UPLOAD_ID = os.getenv("GOOGLE_DRIVE_UPLOAD_ID")
 GOOGLE_DRIVE_UPLOAD_SUBJECT = os.getenv("GOOGLE_DRIVE_UPLOAD_SUBJECT")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
