@@ -4,10 +4,21 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-with mock.patch("dotenv.load_dotenv"), mock.patch(
+TEST_ENV = {
+    "GOOGLE_DRIVE_MEMBER_ID": "member-folder",
+    "GOOGLE_DRIVE_UPLOAD_ID": "upload-folder",
+    "GOOGLE_DRIVE_UPLOAD_TEST_ID": "test-folder",
+}
+
+with mock.patch.dict(os.environ, TEST_ENV), mock.patch(
+    "dotenv.load_dotenv"
+), mock.patch(
     "google.oauth2.service_account.Credentials.from_service_account_file"
-), mock.patch("googleapiclient.discovery.build"):
+), mock.patch(
+    "googleapiclient.discovery.build"
+):
     import api
+    import test_integration
 
 
 class FakeRequest:
@@ -20,7 +31,11 @@ class FakeRequest:
 
 class FakeFilesResource:
     def __init__(
-        self, get_results=None, list_results=None, create_result=None, delete_result=None
+        self,
+        get_results=None,
+        list_results=None,
+        create_result=None,
+        delete_result=None,
     ):
         self.get_results = get_results or {}
         self.list_results = list_results or {}
@@ -30,6 +45,7 @@ class FakeFilesResource:
         self.list_calls = []
         self.create_calls = []
         self.delete_calls = []
+        self.update_calls = []
 
     def get(self, **kwargs):
         self.get_calls.append(kwargs)
@@ -45,6 +61,10 @@ class FakeFilesResource:
 
     def delete(self, **kwargs):
         self.delete_calls.append(kwargs)
+        return FakeRequest(self.delete_result)
+
+    def update(self, **kwargs):
+        self.update_calls.append(kwargs)
         return FakeRequest(self.delete_result)
 
 
@@ -265,6 +285,47 @@ class AttachmentHeaderTests(unittest.TestCase):
         )
 
 
+class UploadDescriptionTests(unittest.TestCase):
+    def test_formats_fields_in_declared_order(self):
+        description = api.upload_description(
+            {
+                "user": "alice",
+                "social": " @photographer ",
+                "title": " Sunset ",
+                "website": "",
+            }
+        )
+
+        self.assertEqual(
+            description,
+            "<b>Title:</b> Sunset<br>\n"
+            "<b>Social:</b> @photographer<br>\n"
+            "<b>User:</b> alice<br>",
+        )
+
+    def test_formats_star_level(self):
+        for value in ("1", "5"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    api.upload_description({"star": value}),
+                    f"<b>Star:</b> {value}<br>",
+                )
+
+    def test_rejects_invalid_star_level(self):
+        for value in ("0", "6", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    api.upload_description({"star": value})
+
+    def test_rejects_field_longer_than_512_characters(self):
+        with self.assertRaises(ValueError):
+            api.upload_description({"title": "a" * 513})
+
+    def test_returns_empty_string_for_no_fields(self):
+        self.assertEqual(api.upload_description(None), "")
+        self.assertEqual(api.upload_description({}), "")
+
+
 class UploadFileTests(unittest.TestCase):
     @mock.patch.object(api, "MediaFileUpload")
     def test_uploads_file_into_parent_folder(self, media_cls):
@@ -273,7 +334,9 @@ class UploadFileTests(unittest.TestCase):
         created = {"id": "file1", "name": "test.txt"}
         files = FakeFilesResource(create_result=created)
 
-        result = api.upload_file(FakeDrive(files), "/tmp/dir/test.txt", parent_id="folder1")
+        result = api.upload_file(
+            FakeDrive(files), "/tmp/dir/test.txt", parent_id="folder1"
+        )
 
         media_cls.assert_called_once_with("/tmp/dir/test.txt", resumable=True)
         self.assertEqual(
@@ -290,12 +353,96 @@ class UploadFileTests(unittest.TestCase):
         self.assertIs(result, created)
 
     @mock.patch.object(api, "MediaFileUpload")
+    def test_includes_fields_in_drive_description(self, media_cls):
+        files = FakeFilesResource(create_result={"id": "file1"})
+        fields = {
+            "title": "Sunset",
+            "noai": "true",
+            "website": "https://example.com",
+            "social": "@photographer",
+            "contests": "Spring 2026",
+            "user": "alice",
+            "star": "5",
+        }
+
+        api.upload_file(
+            FakeDrive(files),
+            "/tmp/dir/test.txt",
+            parent_id="folder1",
+            fields=fields,
+        )
+
+        body = files.create_calls[0]["body"]
+        self.assertEqual(
+            body["description"],
+            "<b>Title:</b> Sunset<br>\n"
+            "<b>Noai:</b> true<br>\n"
+            "<b>Website:</b> https://example.com<br>\n"
+            "<b>Social:</b> @photographer<br>\n"
+            "<b>Contests:</b> Spring 2026<br>\n"
+            "<b>User:</b> alice<br>\n"
+            "<b>Star:</b> 5<br>",
+        )
+        self.assertEqual(
+            body["appProperties"],
+            {
+                "title": "Sunset",
+                "noai": "true",
+                "website": "https://example.com",
+                "social": "@photographer",
+                "contests": "Spring 2026",
+                "user": "alice",
+                "star": "5",
+            },
+        )
+
+    def test_properties_skip_empty_fields_and_respect_124_byte_limit(self):
+        properties = api.upload_properties(
+            {
+                "title": "x" * 300,
+                "website": "",
+                "user": "alice",
+                "é": "ignored",
+            }
+        )
+
+        self.assertEqual(set(properties), {"title", "user"})
+        self.assertLessEqual(
+            len("title".encode()) + len(properties["title"].encode()), 124
+        )
+        self.assertEqual(properties["title"], "x" * (124 - len("title")))
+        self.assertEqual(properties["user"], "alice")
+
+    @mock.patch.object(api, "MediaFileUpload")
     def test_omits_parents_when_no_parent_id(self, media_cls):
         files = FakeFilesResource(create_result={"id": "file1"})
 
-        api.upload_file(FakeDrive(files), "/tmp/dir/test.txt", parent_id=None)
+        with mock.patch.object(api, "GOOGLE_DRIVE_UPLOAD_ID", None):
+            api.upload_file(FakeDrive(files), "/tmp/dir/test.txt", parent_id=None)
 
         self.assertEqual(files.create_calls[0]["body"], {"name": "test.txt"})
+
+    @mock.patch.object(api, "MediaFileUpload")
+    def test_uses_configured_upload_folder_by_default(self, media_cls):
+        files = FakeFilesResource(create_result={"id": "file1"})
+
+        with mock.patch.object(api, "GOOGLE_DRIVE_UPLOAD_ID", "upload-folder"):
+            api.upload_file(FakeDrive(files), "/tmp/dir/test.txt")
+
+        self.assertEqual(
+            files.create_calls[0]["body"],
+            {"name": "test.txt", "parents": ["upload-folder"]},
+        )
+
+    @mock.patch.object(api, "MediaFileUpload")
+    def test_rejects_invalid_upload_folder_id(self, media_cls):
+        files = FakeFilesResource()
+
+        with mock.patch.object(api, "GOOGLE_DRIVE_UPLOAD_ID", "bad id!"):
+            with self.assertRaises(ValueError):
+                api.upload_file(FakeDrive(files), "/tmp/dir/test.txt")
+
+        self.assertEqual(files.create_calls, [])
 
 
 class ListDriveFilesTests(unittest.TestCase):
@@ -341,9 +488,7 @@ class ListDriveFilesTests(unittest.TestCase):
         )
 
     def test_lists_folder_with_trail_excluding_member_root(self):
-        page = {
-            "files": [{"id": "f1", "name": "file", "mimeType": "text/plain"}]
-        }
+        page = {"files": [{"id": "f1", "name": "file", "mimeType": "text/plain"}]}
         files = FakeFilesResource(list_results={None: page})
         drive = FakeDrive(files)
         chain = [
@@ -354,9 +499,7 @@ class ListDriveFilesTests(unittest.TestCase):
 
         with mock.patch.object(
             api, "folder_chain", return_value=chain
-        ) as folder_chain, mock.patch.object(
-            api, "GOOGLE_DRIVE_MEMBER_ID", "member"
-        ):
+        ) as folder_chain, mock.patch.object(api, "GOOGLE_DRIVE_MEMBER_ID", "member"):
             result, trail = api.list_drive_files(drive, "leaf")
 
         folder_chain.assert_called_once_with(drive, "leaf")
@@ -387,7 +530,9 @@ class ListDriveFilesTests(unittest.TestCase):
 
         folder_chain.assert_not_called()
         self.assertEqual([file["name"] for file in result], ["a.txt", "b.txt"])
-        self.assertEqual([call["pageToken"] for call in files.list_calls], [None, "next"])
+        self.assertEqual(
+            [call["pageToken"] for call in files.list_calls], [None, "next"]
+        )
         self.assertEqual(trail, [])
 
     def test_raises_drive_not_found_when_folder_chain_is_empty(self):
@@ -405,9 +550,9 @@ class TestUploadTests(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
 
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "", create=True
         ), redirect_stdout(stdout), redirect_stderr(stderr):
-            result = api.test_upload()
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 1)
         self.assertIn("GOOGLE_DRIVE_UPLOAD_TEST_ID is not set", stdout.getvalue())
@@ -416,9 +561,9 @@ class TestUploadTests(unittest.TestCase):
         stderr = io.StringIO()
 
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "bad id!", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "bad id!", create=True
         ), redirect_stderr(stderr):
-            result = api.test_upload()
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 1)
         self.assertIn("not a valid Drive folder id", stderr.getvalue())
@@ -438,13 +583,17 @@ class TestUploadTests(unittest.TestCase):
 
         stdout = io.StringIO()
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
         ), mock.patch.dict(
             api.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
             api, "upload_file", side_effect=fake_upload
-        ) as upload_mock, redirect_stdout(stdout), redirect_stderr(io.StringIO()):
-            result = api.test_upload()
+        ) as upload_mock, redirect_stdout(
+            stdout
+        ), redirect_stderr(
+            io.StringIO()
+        ):
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 0)
         self.assertTrue(observed["exists"])
@@ -457,39 +606,55 @@ class TestUploadTests(unittest.TestCase):
             drive, observed["path"], parent_id="folder123"
         )
         self.assertEqual(
-            files.delete_calls,
-            [{"fileId": "drive-file-id", "supportsAllDrives": True}],
+            files.update_calls,
+            [
+                {
+                    "fileId": "drive-file-id",
+                    "body": {"trashed": True},
+                    "supportsAllDrives": True,
+                }
+            ],
         )
-        self.assertIn("Uploaded and deleted test.txt", stdout.getvalue())
+        self.assertEqual(files.delete_calls, [])
+        self.assertIn("Uploaded and trashed test.txt", stdout.getvalue())
 
     def test_does_not_delete_when_upload_returns_no_id(self):
         files = FakeFilesResource()
         drive = FakeDrive(files)
 
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
         ), mock.patch.dict(
             api.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
             api, "upload_file", return_value={}
-        ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            result = api.test_upload()
+        ), redirect_stdout(
+            io.StringIO()
+        ), redirect_stderr(
+            io.StringIO()
+        ):
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 0)
         self.assertEqual(files.delete_calls, [])
+        self.assertEqual(files.update_calls, [])
 
     def test_returns_error_when_folder_not_found(self):
         drive = FakeDrive(FakeFilesResource())
         stderr = io.StringIO()
 
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
         ), mock.patch.dict(
             api.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
             api, "upload_file", side_effect=api.DriveNotFound()
-        ), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            result = api.test_upload()
+        ), redirect_stdout(
+            io.StringIO()
+        ), redirect_stderr(
+            stderr
+        ):
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 1)
         self.assertIn("Folder not found: folder123", stderr.getvalue())
@@ -499,13 +664,17 @@ class TestUploadTests(unittest.TestCase):
         stderr = io.StringIO()
 
         with mock.patch.object(
-            api, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
+            test_integration, "GOOGLE_DRIVE_UPLOAD_TEST_ID", "folder123", create=True
         ), mock.patch.dict(
             api.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
             api, "upload_file", side_effect=http_error()
-        ), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            result = api.test_upload()
+        ), redirect_stdout(
+            io.StringIO()
+        ), redirect_stderr(
+            stderr
+        ):
+            result = test_integration.test_upload()
 
         self.assertEqual(result, 1)
         self.assertIn("Google Drive error", stderr.getvalue())
@@ -515,10 +684,10 @@ class TestListingTests(unittest.TestCase):
     def test_returns_error_when_folder_id_missing(self):
         stdout, stderr = io.StringIO(), io.StringIO()
 
-        with mock.patch.object(
-            api, "GOOGLE_DRIVE_MEMBER_ID", ""
-        ), redirect_stdout(stdout), redirect_stderr(stderr):
-            result = api.test_listing()
+        with mock.patch.object(api, "GOOGLE_DRIVE_MEMBER_ID", ""), redirect_stdout(
+            stdout
+        ), redirect_stderr(stderr):
+            result = test_integration.test_listing()
 
         self.assertEqual(result, 1)
         self.assertIn("GOOGLE_DRIVE_MEMBER_ID is not set", stdout.getvalue())
@@ -529,7 +698,7 @@ class TestListingTests(unittest.TestCase):
         with mock.patch.object(
             api, "GOOGLE_DRIVE_MEMBER_ID", "bad id!"
         ), redirect_stderr(stderr):
-            result = api.test_listing()
+            result = test_integration.test_listing()
 
         self.assertEqual(result, 1)
         self.assertIn("not a valid Drive folder id", stderr.getvalue())
@@ -544,8 +713,12 @@ class TestListingTests(unittest.TestCase):
             api.DRIVE_SERVICES, {"file-listing": drive}
         ), mock.patch.object(
             api, "list_drive_files", return_value=([{"name": "a"}, {"name": "b"}], [])
-        ) as list_mock, redirect_stdout(stdout), redirect_stderr(io.StringIO()):
-            result = api.test_listing()
+        ) as list_mock, redirect_stdout(
+            stdout
+        ), redirect_stderr(
+            io.StringIO()
+        ):
+            result = test_integration.test_listing()
 
         self.assertEqual(result, 0)
         list_mock.assert_called_once_with(drive, "folder123")
@@ -561,8 +734,12 @@ class TestListingTests(unittest.TestCase):
             api.DRIVE_SERVICES, {"file-listing": drive}
         ), mock.patch.object(
             api, "list_drive_files", side_effect=api.DriveNotFound()
-        ), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            result = api.test_listing()
+        ), redirect_stdout(
+            io.StringIO()
+        ), redirect_stderr(
+            stderr
+        ):
+            result = test_integration.test_listing()
 
         self.assertEqual(result, 1)
         self.assertIn("Folder not found: folder123", stderr.getvalue())
@@ -577,8 +754,12 @@ class TestListingTests(unittest.TestCase):
             api.DRIVE_SERVICES, {"file-listing": drive}
         ), mock.patch.object(
             api, "list_drive_files", side_effect=http_error()
-        ), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            result = api.test_listing()
+        ), redirect_stdout(
+            io.StringIO()
+        ), redirect_stderr(
+            stderr
+        ):
+            result = test_integration.test_listing()
 
         self.assertEqual(result, 1)
         self.assertIn("Google Drive error", stderr.getvalue())
@@ -587,9 +768,11 @@ class TestListingTests(unittest.TestCase):
 class TestRunnerTests(unittest.TestCase):
     def test_runs_listing_then_upload(self):
         with mock.patch.object(
-            api, "test_listing", return_value=0
-        ) as listing, mock.patch.object(api, "test_upload", return_value=0) as upload:
-            result = api.test()
+            test_integration, "test_listing", return_value=0
+        ) as listing, mock.patch.object(
+            test_integration, "test_upload", return_value=0
+        ) as upload:
+            result = test_integration.test()
 
         self.assertIsNone(result)
         listing.assert_called_once_with()
@@ -597,9 +780,9 @@ class TestRunnerTests(unittest.TestCase):
 
     def test_stops_on_first_failure(self):
         with mock.patch.object(
-            api, "test_listing", return_value=1
-        ) as listing, mock.patch.object(api, "test_upload") as upload:
-            result = api.test()
+            test_integration, "test_listing", return_value=1
+        ) as listing, mock.patch.object(test_integration, "test_upload") as upload:
+            result = test_integration.test()
 
         self.assertEqual(result, 1)
         listing.assert_called_once_with()

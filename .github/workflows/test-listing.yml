@@ -28,10 +28,9 @@ jobs:
           GOOGLE_UPLOAD_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_UPLOAD_SERVICE_ACCOUNT }}
         run: printf '%s' "$GOOGLE_UPLOAD_SERVICE_ACCOUNT" > upload-service-account.json
 
-      - name: Test listing
+      - name: Run integration tests
         env:
           GOOGLE_DRIVE_MEMBER_ID: ${{ secrets.GOOGLE_DRIVE_MEMBER_ID }}
           GOOGLE_DRIVE_UPLOAD_TEST_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_TEST_ID }}
           GOOGLE_DRIVE_UPLOAD_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_ID }}
-          GOOGLE_DRIVE_UPLOAD_SUBJECT: ${{ secrets.GOOGLE_DRIVE_UPLOAD_SUBJECT || 'andy@nsps.ca' }}
-        run: python api.py
+        run: python test_integration.py

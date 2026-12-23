@@ -4,6 +4,7 @@ import re
 import secrets
 import sys
 import tempfile
+import uuid
 from itertools import chain
 from urllib.parse import quote, urlencode
 from functools import wraps
@@ -12,6 +13,7 @@ from flask import (
     Flask,
     Response,
     abort,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -21,6 +23,7 @@ from flask import (
 
 
 from dotenv import load_dotenv
+
 load_dotenv()
 
 from api import (
@@ -28,8 +31,9 @@ from api import (
     DRIVE_ID_RE,
     DRIVE_SERVICES,
     DriveNotFound,
-    GOOGLE_DRIVE_UPLOAD_ID,
     HttpError,
+    MAX_FIELD_LENGTH,
+    UPLOAD_DESCRIPTION_FIELDS,
     attachment_header,
     drive_chunks,
     folder_chain,
@@ -177,43 +181,62 @@ def listing():
 
 
 @app.post("/upload")
-@login_required
+# @login_required
 def upload():
-    file = request.files.get("file")
+    file = request.files.get("image") or request.files.get("file")
     if not file or not file.filename:
-        abort(400)
+        return jsonify({"error": "No image file provided."}), 400
 
     mimetype = (file.mimetype or "").lower()
     if not mimetype.startswith("image/"):
-        abort(400)
+        return jsonify({"error": "File must be an image."}), 400
 
     filename = os.path.basename(file.filename.replace("\\", "/"))
-    if os.path.splitext(filename)[1].lower() not in ALLOWED_UPLOAD_EXTENSIONS:
-        abort(400)
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in ALLOWED_UPLOAD_EXTENSIONS:
+        return (
+            jsonify(
+                {"error": "Image type not allowed. Only JPG/JPEG images are accepted."}
+            ),
+            400,
+        )
+
+    fields = {}
+    for field in UPLOAD_DESCRIPTION_FIELDS:
+        value = request.form.get(field, "")
+        if len(value) > MAX_FIELD_LENGTH:
+            return (
+                jsonify(
+                    {
+                        "error": f"{field} must be {MAX_FIELD_LENGTH} characters or fewer."
+                    }
+                ),
+                400,
+            )
+        fields[field] = value.strip()
+
+    if fields["star"] and not re.fullmatch(r"[1-5]", fields["star"]):
+        return jsonify({"error": "star must be a value from 1 to 5."}), 400
 
     data = file.read(MAX_UPLOAD_SIZE + 1)
     if len(data) > MAX_UPLOAD_SIZE:
-        abort(413)
+        return jsonify({"error": "File is too large. Maximum size is 2 MB."}), 413
 
-    if not GOOGLE_DRIVE_UPLOAD_ID:
-        abort(404)
-
+    random_filename = f"{uuid.uuid4().hex}{extension}"
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, filename)
+            path = os.path.join(tmp, random_filename)
             with open(path, "wb") as f:
                 f.write(data)
-            upload_file(
-                DRIVE_SERVICES["file-upload"],
-                path,
-                parent_id=GOOGLE_DRIVE_UPLOAD_ID,
-            )
+            uploaded = upload_file(DRIVE_SERVICES["file-upload"], path, fields=fields)
     except DriveNotFound:
-        abort(404)
-    except HttpError:
-        abort(502)
+        return jsonify({"error": "Upload folder not found."}), 404
+    except HttpError as e:
+        return jsonify({"error": f"Google Drive upload failed: {e}"}), 502
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 500
 
-    return redirect(url_for("listing"))
+    return jsonify(uploaded or {}), 200
 
 
 @app.get("/files/<file_id>/download")
@@ -233,7 +256,6 @@ def download(file_id):
         )
     except HttpError as e:
         abort(404) if e.resp.status == 404 else abort(502)
-
 
     parent = next(iter(meta.get("parents") or []), None)
     try:

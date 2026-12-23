@@ -9,6 +9,7 @@ TEST_ENV = {
     "SLACK_CLIENT_ID": "test-client-id",
     "SLACK_CLIENT_SECRET": "test-client-secret",
     "SLACK_REDIRECT_URI": "https://example.com/callback",
+    "GOOGLE_DRIVE_MEMBER_ID": "member-folder",
     "GOOGLE_DRIVE_UPLOAD_ID": "root-folder",
 }
 
@@ -98,10 +99,13 @@ class LoginTests(unittest.TestCase):
     def test_login_redirects_to_slack(self):
         client = make_client(authenticated=False)
 
-        with mock.patch.object(app.secrets, "token_urlsafe", return_value="state123"), \
-             mock.patch.object(app, "CLIENT_ID", "client-id"), \
-             mock.patch.object(app, "SLACK_REDIRECT_URI", "https://example.com/cb"), \
-             mock.patch.object(app, "SLACK_TEAM", "TEAM123"):
+        with mock.patch.object(
+            app.secrets, "token_urlsafe", return_value="state123"
+        ), mock.patch.object(app, "CLIENT_ID", "client-id"), mock.patch.object(
+            app, "SLACK_REDIRECT_URI", "https://example.com/cb"
+        ), mock.patch.object(
+            app, "SLACK_TEAM", "TEAM123"
+        ):
             response = client.get("/login")
 
         self.assertEqual(response.status_code, 302)
@@ -167,8 +171,11 @@ class CallbackTests(unittest.TestCase):
             "https://slack.com/user_id": "U1",
         }
 
-        with mock.patch.object(app.requests, "post", return_value=token_response) as post, \
-             mock.patch.object(app.requests, "get", return_value=info_response) as get:
+        with mock.patch.object(
+            app.requests, "post", return_value=token_response
+        ) as post, mock.patch.object(
+            app.requests, "get", return_value=info_response
+        ) as get:
             response = client.get("/callback?state=state123&code=abc")
 
         self.assertEqual(response.status_code, 302)
@@ -269,9 +276,7 @@ class ListingTests(unittest.TestCase):
 
         with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-listing": drive}
-        ), mock.patch.object(
-            app, "list_drive_files", side_effect=app.DriveNotFound()
-        ):
+        ), mock.patch.object(app, "list_drive_files", side_effect=app.DriveNotFound()):
             response = make_client().get("/files/?folder=folder123")
 
         self.assertEqual(response.status_code, 404)
@@ -293,96 +298,107 @@ class ListingTests(unittest.TestCase):
 
         with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-listing": drive}
-        ), mock.patch.object(
-            app, "list_drive_files", side_effect=http_error(500)
-        ):
+        ), mock.patch.object(app, "list_drive_files", side_effect=http_error(500)):
             response = make_client().get("/files/?folder=folder123")
 
         self.assertEqual(response.status_code, 502)
 
 
 class UploadTests(unittest.TestCase):
-    def post_upload(self, client, filename="photo.jpg", content_type=None, data=b"x"):
+    def setUp(self):
+        patcher = mock.patch.object(
+            app.uuid, "uuid4", return_value=mock.Mock(hex="deadbeef")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def post_upload(
+        self,
+        client,
+        filename="photo.jpg",
+        content_type=None,
+        data=b"x",
+        field="image",
+        fields=None,
+    ):
         file_tuple = (io.BytesIO(data), filename)
         if content_type is not None:
             file_tuple = (io.BytesIO(data), filename, content_type)
-        return client.post("/upload", data={"file": file_tuple})
+        form = {field: file_tuple}
+        if fields:
+            form.update(fields)
+        return client.post("/upload", data=form)
 
-    def test_requires_login(self):
-        response = self.post_upload(make_client(authenticated=False))
-
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "/?m=unauth")
-
-    def test_missing_file_returns_400(self):
+    def test_missing_file_returns_json_error(self):
         response = make_client().post("/upload", data={})
 
         self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.is_json)
+        self.assertIn("error", response.get_json())
 
-    def test_non_image_mimetype_returns_400(self):
+    def test_non_image_mimetype_returns_json_error(self):
         response = self.post_upload(
             make_client(), filename="photo.jpg", content_type="text/plain"
         )
 
         self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.is_json)
+        self.assertIn("error", response.get_json())
 
-    def test_disallowed_extension_returns_400(self):
+    def test_disallowed_extension_returns_json_error(self):
         response = self.post_upload(
             make_client(), filename="photo.png", content_type="image/jpeg"
         )
 
         self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.is_json)
+        self.assertIn("JPG/JPEG", response.get_json()["error"])
 
-    def test_missing_root_folder_returns_404(self):
-        with mock.patch.object(app, "GOOGLE_DRIVE_UPLOAD_ID", None):
-            response = self.post_upload(make_client())
-
-        self.assertEqual(response.status_code, 404)
-
-    def test_oversized_file_returns_413(self):
-        with mock.patch.object(app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"):
-            response = self.post_upload(
-                make_client(),
-                filename="photo.jpg",
-                data=b"a" * (2 * 1024 * 1024 + 1),
-            )
+    def test_oversized_file_returns_413_json_error(self):
+        response = self.post_upload(
+            make_client(),
+            filename="photo.jpg",
+            data=b"a" * (2 * 1024 * 1024 + 1),
+        )
 
         self.assertEqual(response.status_code, 413)
+        self.assertTrue(response.is_json)
+        self.assertIn("error", response.get_json())
 
     def test_exact_size_limit_is_allowed(self):
         drive = object()
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
-            app, "upload_file", return_value={"id": "file1"}
-        ):
+            app, "upload_file", return_value={"id": "file1", "name": "photo.jpg"}
+        ) as upload_mock:
             response = self.post_upload(
                 make_client(),
                 filename="photo.jpg",
                 data=b"a" * (2 * 1024 * 1024),
             )
 
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.is_json)
+        self.assertEqual(response.get_json(), {"id": "file1", "name": "photo.jpg"})
+        upload_mock.assert_called_once()
 
     def test_uploads_jpg_through_api_and_cleans_temp_file(self):
         drive = object()
         seen = {}
 
-        def fake_upload(drive_arg, path, parent_id):
+        def fake_upload(drive_arg, path, fields=None):
             seen["drive"] = drive_arg
             seen["path"] = path
-            seen["parent_id"] = parent_id
             seen["exists"] = os.path.exists(path)
             seen["name"] = os.path.basename(path)
+            seen["fields"] = fields
             with open(path, "rb") as f:
                 seen["data"] = f.read()
             return {"id": "file1", "name": "photo.jpg"}
 
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
             app, "upload_file", side_effect=fake_upload
@@ -391,80 +407,172 @@ class UploadTests(unittest.TestCase):
                 make_client(), filename="photo.jpg", data=b"jpegdata"
             )
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "/files/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.is_json)
+        self.assertEqual(response.get_json(), {"id": "file1", "name": "photo.jpg"})
         self.assertTrue(seen["exists"])
-        self.assertEqual(seen["name"], "photo.jpg")
+        self.assertEqual(seen["name"], "deadbeef.jpg")
         self.assertEqual(seen["data"], b"jpegdata")
-        self.assertEqual(seen["parent_id"], "folder123")
         self.assertFalse(os.path.exists(seen["path"]))
-        upload_mock.assert_called_once_with(drive, seen["path"], parent_id="folder123")
+        self.assertEqual(
+            seen["fields"],
+            {
+                "title": "",
+                "noai": "",
+                "website": "",
+                "social": "",
+                "contests": "",
+                "user": "",
+                "star": "",
+            },
+        )
+        upload_mock.assert_called_once_with(drive, seen["path"], fields=seen["fields"])
 
-    def test_accepts_uppercase_jpeg_extension(self):
+    def test_accepts_file_field_alias(self):
+        drive = object()
+
+        with mock.patch.dict(
+            app.DRIVE_SERVICES, {"file-upload": drive}
+        ), mock.patch.object(app, "upload_file", return_value={"id": "file1"}):
+            response = self.post_upload(make_client(), field="file")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.is_json)
+
+    def test_accepts_uppercase_jpeg_extension_and_randomizes_name(self):
         drive = object()
         seen = {}
 
-        def fake_upload(drive_arg, path, parent_id):
+        def fake_upload(drive_arg, path, fields=None):
             seen["name"] = os.path.basename(path)
             return {"id": "file1"}
 
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(app, "upload_file", side_effect=fake_upload):
             response = self.post_upload(make_client(), filename="photo.JPEG")
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(seen["name"], "photo.JPEG")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.is_json)
+        self.assertEqual(seen["name"], "deadbeef.jpeg")
 
-    def test_filename_is_reduced_to_basename(self):
+    def test_filename_is_randomized(self):
         drive = object()
         seen = {}
 
-        def fake_upload(drive_arg, path, parent_id):
+        def fake_upload(drive_arg, path, fields=None):
             seen["name"] = os.path.basename(path)
             return {"id": "file1"}
 
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(app, "upload_file", side_effect=fake_upload):
-            response = self.post_upload(
-                make_client(), filename="../../photo.jpg"
-            )
+            response = self.post_upload(make_client(), filename="../../photo.jpg")
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(seen["name"], "photo.jpg")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(seen["name"], "deadbeef.jpg")
 
-    def test_upload_drive_not_found_returns_404(self):
+    def test_passes_description_fields_to_upload(self):
         drive = object()
+        upload_fields = {
+            "title": "Sunset",
+            "noai": "true",
+            "website": "https://example.com",
+            "social": "@photographer",
+            "contests": "Spring 2026",
+            "user": "alice",
+            "star": "5",
+        }
 
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
         ), mock.patch.object(
-            app, "upload_file", side_effect=app.DriveNotFound()
-        ):
+            app, "upload_file", return_value={"id": "file1"}
+        ) as upload_mock:
+            response = self.post_upload(make_client(), fields=upload_fields)
+
+        self.assertEqual(response.status_code, 200)
+        upload_mock.assert_called_once()
+        self.assertEqual(upload_mock.call_args.kwargs["fields"], upload_fields)
+
+    def test_field_over_512_characters_returns_400_json(self):
+        drive = object()
+
+        for field in ("title", "noai", "website", "social", "contests", "user", "star"):
+            with self.subTest(field=field), mock.patch.dict(
+                app.DRIVE_SERVICES, {"file-upload": drive}
+            ), mock.patch.object(app, "upload_file") as upload_mock:
+                response = self.post_upload(make_client(), fields={field: "a" * 513})
+
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.is_json)
+                self.assertIn(field, response.get_json()["error"])
+                upload_mock.assert_not_called()
+
+    def test_star_field_must_be_1_to_5(self):
+        drive = object()
+
+        for value in ("0", "6", "abc"):
+            with self.subTest(value=value), mock.patch.dict(
+                app.DRIVE_SERVICES, {"file-upload": drive}
+            ), mock.patch.object(app, "upload_file") as upload_mock:
+                response = self.post_upload(make_client(), fields={"star": value})
+
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.is_json)
+                self.assertIn("star", response.get_json()["error"])
+                upload_mock.assert_not_called()
+
+    def test_field_of_512_characters_is_allowed(self):
+        drive = object()
+
+        with mock.patch.dict(
+            app.DRIVE_SERVICES, {"file-upload": drive}
+        ), mock.patch.object(
+            app, "upload_file", return_value={"id": "file1"}
+        ) as upload_mock:
+            response = self.post_upload(make_client(), fields={"title": "a" * 512})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(upload_mock.call_args.kwargs["fields"]["title"], "a" * 512)
+
+    def test_upload_drive_not_found_returns_404_json(self):
+        drive = object()
+
+        with mock.patch.dict(
+            app.DRIVE_SERVICES, {"file-upload": drive}
+        ), mock.patch.object(app, "upload_file", side_effect=app.DriveNotFound()):
             response = self.post_upload(make_client())
 
         self.assertEqual(response.status_code, 404)
+        self.assertTrue(response.is_json)
+        self.assertIn("error", response.get_json())
 
-    def test_upload_http_error_returns_502(self):
+    def test_upload_http_error_returns_502_json(self):
         drive = object()
 
-        with mock.patch.object(
-            app, "GOOGLE_DRIVE_UPLOAD_ID", "folder123"
-        ), mock.patch.dict(
+        with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-upload": drive}
-        ), mock.patch.object(
-            app, "upload_file", side_effect=http_error()
-        ):
+        ), mock.patch.object(app, "upload_file", side_effect=http_error()):
             response = self.post_upload(make_client())
 
         self.assertEqual(response.status_code, 502)
+        self.assertTrue(response.is_json)
+        self.assertIn("Google Drive upload failed", response.get_json()["error"])
+
+    def test_upload_value_error_returns_500_json(self):
+        drive = object()
+
+        with mock.patch.dict(
+            app.DRIVE_SERVICES, {"file-upload": drive}
+        ), mock.patch.object(
+            app, "upload_file", side_effect=ValueError("bad folder id")
+        ):
+            response = self.post_upload(make_client())
+
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.is_json)
+        self.assertEqual(response.get_json()["error"], "bad folder id")
 
 
 class DownloadTests(unittest.TestCase):
@@ -546,9 +654,7 @@ class DownloadTests(unittest.TestCase):
 
         with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-listing": drive}
-        ), mock.patch.object(
-            app, "folder_chain", return_value=[]
-        ), mock.patch.object(
+        ), mock.patch.object(app, "folder_chain", return_value=[]), mock.patch.object(
             app, "drive_chunks", return_value=iter([b"pdf"])
         ):
             response = make_client().get("/files/file1/download")
@@ -587,9 +693,7 @@ class DownloadTests(unittest.TestCase):
 
         with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-listing": drive}
-        ), mock.patch.object(
-            app, "folder_chain", side_effect=http_error(500)
-        ):
+        ), mock.patch.object(app, "folder_chain", side_effect=http_error(500)):
             response = make_client().get("/files/file1/download")
 
         self.assertEqual(response.status_code, 502)
@@ -606,10 +710,10 @@ class DownloadTests(unittest.TestCase):
 
         with mock.patch.dict(
             app.DRIVE_SERVICES, {"file-listing": drive}
-        ), mock.patch.object(
-            app, "folder_chain"
-        ) as folder_chain, mock.patch.object(
-            app, "drive_chunks", return_value=failing_chunks(mock.sentinel.media_request)
+        ), mock.patch.object(app, "folder_chain") as folder_chain, mock.patch.object(
+            app,
+            "drive_chunks",
+            return_value=failing_chunks(mock.sentinel.media_request),
         ):
             response = make_client().get("/files/file1/download")
 

@@ -1,8 +1,6 @@
 import io
 import os
 import re
-import sys
-import tempfile
 from urllib.parse import quote
 from dotenv import load_dotenv
 from google.oauth2 import service_account
@@ -15,11 +13,24 @@ load_dotenv()
 CHUNK_SIZE = 4 * 1024 * 1024
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 DRIVE_UPLOAD_SCOPES = ["https://www.googleapis.com/auth/drive"]
-GOOGLE_DRIVE_MEMBER_ID = os.getenv("GOOGLE_DRIVE_MEMBER_ID")
-GOOGLE_DRIVE_UPLOAD_ID = os.getenv("GOOGLE_DRIVE_UPLOAD_ID")
-GOOGLE_DRIVE_UPLOAD_SUBJECT = os.getenv("GOOGLE_DRIVE_UPLOAD_SUBJECT")
+
+for var in ["GOOGLE_DRIVE_MEMBER_ID", "GOOGLE_DRIVE_UPLOAD_ID"]:
+    assert os.getenv(var), f"{var} is not defined"
+    locals()[var] = os.getenv(var)
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
+UPLOAD_DESCRIPTION_FIELDS = (
+    "title",
+    "noai",
+    "website",
+    "social",
+    "contests",
+    "user",
+    "star",
+)
+MAX_FIELD_LENGTH = 512
+MAX_PROPERTY_BYTES = 124
+STAR_RE = re.compile(r"[1-5]")
 
 # Drive ids are opaque; only ever interpolate ones that look like ids.
 DRIVE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,200}")
@@ -48,11 +59,7 @@ def drive_service(file, scopes=DRIVE_SCOPES, subject=None):
 
 DRIVE_SERVICES = {
     "file-listing": drive_service("listing-service-account.json", DRIVE_SCOPES),
-    "file-upload": drive_service(
-        "upload-service-account.json",
-        DRIVE_UPLOAD_SCOPES,
-        subject=GOOGLE_DRIVE_UPLOAD_SUBJECT,
-    ),
+    "file-upload": drive_service("upload-service-account.json", DRIVE_UPLOAD_SCOPES),
 }
 
 
@@ -112,10 +119,61 @@ def attachment_header(name):
     )
 
 
-def upload_file(drive, file, parent_id):
-    """Upload a local file into the Google Drive folder parent_id."""
+def upload_description(fields):
+    """Build a Google Drive description from the upload form fields."""
+    if not fields:
+        return ""
+    lines = []
+    for field in UPLOAD_DESCRIPTION_FIELDS:
+        value = fields.get(field)
+        if value is None:
+            continue
+        value = str(value)
+        if len(value) > MAX_FIELD_LENGTH:
+            raise ValueError(f"{field} must be {MAX_FIELD_LENGTH} characters or fewer")
+        value = value.strip()
+        if value:
+            if field == "star" and not STAR_RE.fullmatch(value):
+                raise ValueError("star must be a value from 1 to 5")
+            lines.append(f"<b>{field.capitalize()}:</b> {value}<br>")
+    return "\n".join(lines)
+
+
+def upload_properties(fields):
+    """Build Drive appProperties metadata from the upload form fields."""
+    if not fields:
+        return {}
+    properties = {}
+    for field in UPLOAD_DESCRIPTION_FIELDS:
+        value = fields.get(field)
+        if value is None:
+            continue
+        value = str(value).strip()
+        if not value:
+            continue
+        budget = MAX_PROPERTY_BYTES - len(field.encode("utf-8"))
+        encoded = value.encode("utf-8")
+        if len(encoded) > budget:
+            value = encoded[:budget].decode("utf-8", "ignore")
+        properties[field] = value
+    return properties
+
+
+def upload_file(drive, file, parent_id=None, fields=None):
+    """Upload a local file into parent_id, or GOOGLE_DRIVE_UPLOAD_ID if omitted."""
+    if parent_id is None:
+        parent_id = GOOGLE_DRIVE_UPLOAD_ID
+    if parent_id and not DRIVE_ID_RE.fullmatch(parent_id):
+        raise ValueError(f"Not a valid Drive folder id: {parent_id}")
+
     media = MediaFileUpload(file, resumable=True)
     body = {"name": os.path.basename(file)}
+    description = upload_description(fields)
+    if description:
+        body["description"] = description
+    properties = upload_properties(fields)
+    if properties:
+        body["appProperties"] = properties
     if parent_id:
         body["parents"] = [parent_id]
     return (
@@ -173,78 +231,3 @@ def list_drive_files(drive, folder_id):
     # the Drive web UI's ordering of each group by name.
     files.sort(key=lambda file: (not file["is_folder"], natural_key(file["name"])))
     return files, trail
-
-
-def test():
-    for test in [test_listing, test_upload]:
-        res = test()
-        if res != 0:
-            return res
-
-
-def test_upload():
-    print("Testing upload to Google Drive folder 👇", file=sys.stderr)
-    folder_id = GOOGLE_DRIVE_UPLOAD_TEST_ID
-    if folder_id and not DRIVE_ID_RE.fullmatch(folder_id):
-        print(
-            "GOOGLE_DRIVE_UPLOAD_TEST_ID is not a valid Drive folder id",
-            file=sys.stderr,
-        )
-        return 1
-
-    if not folder_id:
-        print("GOOGLE_DRIVE_UPLOAD_TEST_ID is not set")
-        return 1
-
-    with tempfile.TemporaryDirectory() as tmp:
-        file = os.path.join(tmp, "test.txt")
-        with open(file, "w") as f:
-            f.write("Test upload from the NSPS members app.\n")
-
-        drive = DRIVE_SERVICES["file-upload"]
-        try:
-            uploaded = upload_file(drive, file, parent_id=folder_id)
-            if uploaded and uploaded.get("id"):
-                drive.files().delete(
-                    fileId=uploaded["id"], supportsAllDrives=True
-                ).execute()
-                print(f"Deleted {uploaded.get('name', 'test.txt')} from Google Drive")
-        except DriveNotFound:
-            print(f"Folder not found: {folder_id}", file=sys.stderr)
-            return 1
-        except HttpError as e:
-            print(f"Google Drive error: {e}", file=sys.stderr)
-            return 1
-
-    print(f"👍 Uploaded and deleted test.txt in folder {folder_id}")
-    return 0
-
-
-def test_listing():
-    print("Testing listing of Google Drive folder 👇", file=sys.stderr)
-    folder_id = GOOGLE_DRIVE_MEMBER_ID
-    if folder_id and not DRIVE_ID_RE.fullmatch(folder_id):
-        print("GOOGLE_DRIVE_MEMBER_ID is not a valid Drive folder id", file=sys.stderr)
-        return 1
-
-    if not folder_id:
-        print("GOOGLE_DRIVE_MEMBER_ID is not set")
-        return 1
-
-    try:
-        files, _ = list_drive_files(DRIVE_SERVICES["file-listing"], folder_id)
-    except DriveNotFound:
-        print(f"Folder not found: {folder_id}", file=sys.stderr)
-        return 1
-    except HttpError as e:
-        print(f"Google Drive error: {e}", file=sys.stderr)
-        return 1
-
-    print(f"👍 Found {len(files)} files in folder {folder_id}")
-    return 0
-
-
-if __name__ == "__main__":
-    GOOGLE_DRIVE_MEMBER_ID = os.getenv("GOOGLE_DRIVE_MEMBER_ID")
-    GOOGLE_DRIVE_UPLOAD_TEST_ID = os.getenv("GOOGLE_DRIVE_UPLOAD_TEST_ID")
-    sys.exit(test())
