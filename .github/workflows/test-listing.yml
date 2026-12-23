@@ -1,4 +1,4 @@
-name: Test Listing
+name: Integration tests against Google
 
 on:
   workflow_dispatch:
@@ -29,4 +29,7 @@ jobs:
         run: printf '%s' "$GOOGLE_UPLOAD_SERVICE_ACCOUNT" > upload-service-account.json
 
       - name: Test listing
+        env:
+          GOOGLE_DRIVE_MEMBER_ID: ${{ secrets.GOOGLE_DRIVE_MEMBER_ID }}
+          GOOGLE_DRIVE_UPLOAD_TEST_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_TEST_ID }}
         run: python api.py
