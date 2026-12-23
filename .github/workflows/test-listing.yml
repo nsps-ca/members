@@ -18,12 +18,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Write Google service account key
+      - name: Write listing service account keys
         env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: printf '%s' "$GOOGLE_SERVICE_ACCOUNT_JSON" > service-account.json
+          GOOGLE_LISTING_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_LISTING_SERVICE_ACCOUNT }}
+        run: printf '%s' "$GOOGLE_LISTING_SERVICE_ACCOUNT" > listing-service-account.json
+
+      - name: Write upload service account keys
+        env:
+          GOOGLE_UPLOAD_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_UPLOAD_SERVICE_ACCOUNT }}
+        run: printf '%s' "$GOOGLE_UPLOAD_SERVICE_ACCOUNT" > upload-service-account.json
 
       - name: Test listing
-        env:
-          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
-        run: python app.py --test
+        run: python api.py
