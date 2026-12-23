@@ -33,4 +33,5 @@ jobs:
           GOOGLE_DRIVE_MEMBER_ID: ${{ secrets.GOOGLE_DRIVE_MEMBER_ID }}
           GOOGLE_DRIVE_UPLOAD_TEST_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_TEST_ID }}
           GOOGLE_DRIVE_UPLOAD_ID: ${{ secrets.GOOGLE_DRIVE_UPLOAD_ID }}
+          GOOGLE_DRIVE_UPLOAD_SUBJECT: ${{ secrets.GOOGLE_DRIVE_UPLOAD_SUBJECT || 'andy@nsps.ca' }}
         run: python api.py
