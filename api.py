@@ -16,7 +16,6 @@ CHUNK_SIZE = 4 * 1024 * 1024
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 DRIVE_UPLOAD_SCOPES = ["https://www.googleapis.com/auth/drive"]
 GOOGLE_DRIVE_MEMBER_ID = os.getenv("GOOGLE_DRIVE_MEMBER_ID")
-GOOGLE_DRIVE_UPLOAD_SUBJECT = os.getenv("GOOGLE_DRIVE_UPLOAD_SUBJECT")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 
@@ -50,7 +49,6 @@ DRIVE_SERVICES = {
     "file-upload": drive_service(
         "upload-service-account.json",
         DRIVE_UPLOAD_SCOPES,
-        subject=GOOGLE_DRIVE_UPLOAD_SUBJECT,
     ),
 }
 
@@ -113,10 +111,10 @@ def attachment_header(name):
 
 def upload_file(drive, file, parent_id):
     """Upload a local file into the Google Drive folder parent_id."""
+    print(drive, file, parent_id)
     media = MediaFileUpload(file, resumable=True)
     body = {"name": os.path.basename(file)}
-    if parent_id:
-        body["parents"] = [parent_id]
+    body["parents"] = [parent_id]
     return (
         drive.files()
         .create(
