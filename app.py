@@ -191,12 +191,12 @@ def upload():
     if os.path.splitext(filename)[1].lower() not in ALLOWED_UPLOAD_EXTENSIONS:
         abort(400)
 
-    if not GOOGLE_DRIVE_MEMBER_ID:
-        abort(404)
-
     data = file.read(MAX_UPLOAD_SIZE + 1)
     if len(data) > MAX_UPLOAD_SIZE:
         abort(413)
+
+    if not GOOGLE_DRIVE_MEMBER_ID:
+        abort(404)
 
     try:
         with tempfile.TemporaryDirectory() as tmp:
