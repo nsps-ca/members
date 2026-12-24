@@ -227,8 +227,9 @@ def upload_file(drive, file, parent_id=None, fields=None):
 
 
 def list_drive_files(drive, folder_id):
-    """Return (files, trail) for folder_id, or the whole drive when it is None."""
+    """Return (files, trail) for folder_id, or default to GOOGLE_DRIVE_MEMBER_ID if None."""
     trail = []
+    folder_id = folder_id if folder_id else GOOGLE_DRIVE_MEMBER_ID
     if folder_id:
         chain = folder_chain(drive, folder_id)
         if not chain:

@@ -557,7 +557,9 @@ class ListDriveFilesTests(unittest.TestCase):
         }
         files = FakeFilesResource(list_results={None: page})
 
-        with mock.patch.object(api, "folder_chain") as folder_chain:
+        with mock.patch.object(
+            api, "GOOGLE_DRIVE_MEMBER_ID", None
+        ), mock.patch.object(api, "folder_chain") as folder_chain:
             result, trail = api.list_drive_files(FakeDrive(files), None)
 
         folder_chain.assert_not_called()
@@ -623,7 +625,9 @@ class ListDriveFilesTests(unittest.TestCase):
             }
         )
 
-        with mock.patch.object(api, "folder_chain") as folder_chain:
+        with mock.patch.object(
+            api, "GOOGLE_DRIVE_MEMBER_ID", None
+        ), mock.patch.object(api, "folder_chain") as folder_chain:
             result, trail = api.list_drive_files(FakeDrive(files), None)
 
         folder_chain.assert_not_called()

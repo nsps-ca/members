@@ -162,11 +162,7 @@ def listing():
     drive = api.DRIVE_SERVICES["file-listing"]
     folder_id = flask.request.args.get("folder")
 
-    if not folder_id:
-        # Do not list the whole drive if no folder is configured.
-        flask.abort(404)
-
-    if folder_id and not api.DRIVE_ID_RE.fullmatch(folder_id):
+    if folder_id and not api.DRIVE_ID_RE.fullmatch(folder_id):        
         flask.abort(404)
 
     try:
