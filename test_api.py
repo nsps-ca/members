@@ -1,5 +1,7 @@
 import io
+import json
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -362,7 +364,11 @@ class UploadFileTests(unittest.TestCase):
             "social": "@photographer",
             "contests": "Spring 2026",
             "user": "alice",
+            "email": "alice@example.com",
             "star": "5",
+            "width": "1400",
+            "height": "1060",
+            "destination": "Test destination",
         }
 
         api.upload_file(
@@ -381,7 +387,11 @@ class UploadFileTests(unittest.TestCase):
             "<b>Social:</b> @photographer<br>\n"
             "<b>Contests:</b> Spring 2026<br>\n"
             "<b>User:</b> alice<br>\n"
-            "<b>Star:</b> 5<br>",
+            "<b>Email:</b> alice@example.com<br>\n"
+            "<b>Star:</b> 5<br>\n"
+            "<b>Width:</b> 1400<br>\n"
+            "<b>Height:</b> 1060<br>\n"
+            "<b>Destination:</b> Test destination<br>",
         )
         self.assertEqual(
             body["appProperties"],
@@ -392,7 +402,11 @@ class UploadFileTests(unittest.TestCase):
                 "social": "@photographer",
                 "contests": "Spring 2026",
                 "user": "alice",
+                "email": "alice@example.com",
                 "star": "5",
+                "width": "1400",
+                "height": "1060",
+                "destination": "Test destination",
             },
         )
 
@@ -423,26 +437,110 @@ class UploadFileTests(unittest.TestCase):
         self.assertEqual(files.create_calls[0]["body"], {"name": "test.txt"})
 
     @mock.patch.object(api, "MediaFileUpload")
-    def test_uses_configured_upload_folder_by_default(self, media_cls):
+    def test_uses_destination_folder_when_fields_given(self, media_cls):
         files = FakeFilesResource(create_result={"id": "file1"})
 
-        with mock.patch.object(api, "GOOGLE_DRIVE_UPLOAD_ID", "upload-folder"):
-            api.upload_file(FakeDrive(files), "/tmp/dir/test.txt")
+        with mock.patch.object(
+            api, "destination_folder", return_value="upload-folder"
+        ) as destination_folder:
+            api.upload_file(
+                FakeDrive(files),
+                "/tmp/dir/test.txt",
+                fields={"destination": "projection"},
+            )
 
-        self.assertEqual(
-            files.create_calls[0]["body"],
-            {"name": "test.txt", "parents": ["upload-folder"]},
-        )
+        destination_folder.assert_called_once_with("projection")
+        body = files.create_calls[0]["body"]
+        self.assertEqual(body["parents"], ["upload-folder"])
+        self.assertEqual(body["appProperties"], {"destination": "projection"})
 
     @mock.patch.object(api, "MediaFileUpload")
     def test_rejects_invalid_upload_folder_id(self, media_cls):
         files = FakeFilesResource()
 
-        with mock.patch.object(api, "GOOGLE_DRIVE_UPLOAD_ID", "bad id!"):
-            with self.assertRaises(ValueError):
-                api.upload_file(FakeDrive(files), "/tmp/dir/test.txt")
+        with self.assertRaises(ValueError):
+            api.upload_file(
+                FakeDrive(files), "/tmp/dir/test.txt", parent_id="bad id!"
+            )
 
         self.assertEqual(files.create_calls, [])
+
+
+class DestinationFolderTests(unittest.TestCase):
+    def write_destinations(self, data):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            path = f.name
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_looks_up_destination_folder(self):
+        path = self.write_destinations(
+            {
+                "projection": {"destination": "folder123"},
+                "scavanger": {"destination": "folder456"},
+            }
+        )
+
+        with mock.patch.object(api, "DESTINATIONS_FILE", path):
+            self.assertEqual(api.destination_folder("projection"), "folder123")
+            self.assertEqual(api.destination_folder("Projection"), "folder123")
+            self.assertEqual(api.destination_folder(" scavanger "), "folder456")
+
+    def test_unknown_destination_raises(self):
+        path = self.write_destinations({"projection": {"destination": "folder123"}})
+
+        with mock.patch.object(api, "DESTINATIONS_FILE", path):
+            with self.assertRaises(api.DestinationNotFound):
+                api.destination_folder("missing")
+            with self.assertRaises(api.DestinationNotFound):
+                api.destination_folder("")
+            with self.assertRaises(api.DestinationNotFound):
+                api.destination_folder(None)
+
+    @mock.patch.object(api, "MediaFileUpload")
+    def test_upload_file_raises_when_fields_have_no_known_destination(self, media_cls):
+        path = self.write_destinations({"projection": {"destination": "folder123"}})
+        files = FakeFilesResource()
+
+        with mock.patch.object(api, "DESTINATIONS_FILE", path):
+            with self.assertRaises(api.DestinationNotFound):
+                api.upload_file(
+                    FakeDrive(files),
+                    "/tmp/dir/test.txt",
+                    fields={"destination": "missing"},
+                )
+            with self.assertRaises(api.DestinationNotFound):
+                api.upload_file(
+                    FakeDrive(files), "/tmp/dir/test.txt", fields={"title": "Sunset"}
+                )
+
+        self.assertEqual(files.create_calls, [])
+
+    def test_invalid_destination_folder_id_raises(self):
+        path = self.write_destinations({"projection": {"destination": "bad id!"}})
+
+        with mock.patch.object(api, "DESTINATIONS_FILE", path):
+            with self.assertRaises(ValueError):
+                api.destination_folder("projection")
+
+    @mock.patch.object(api, "MediaFileUpload")
+    def test_upload_file_uses_destination_folder(self, media_cls):
+        path = self.write_destinations({"projection": {"destination": "folder123"}})
+        files = FakeFilesResource(create_result={"id": "file1"})
+
+        with mock.patch.object(api, "DESTINATIONS_FILE", path):
+            api.upload_file(
+                FakeDrive(files),
+                "/tmp/dir/test.txt",
+                fields={"destination": "projection"},
+            )
+
+        self.assertEqual(files.create_calls[0]["body"]["parents"], ["folder123"])
+        self.assertEqual(
+            files.create_calls[0]["body"]["appProperties"],
+            {"destination": "projection"},
+        )
 
 
 class ListDriveFilesTests(unittest.TestCase):

@@ -6,7 +6,7 @@ import sys
 
 import requests
 
-DEFAULT_URL = "http://localhost:8000/upload"
+DEFAULT_URL = "http://localhost:9000/upload"
 UPLOAD_DESCRIPTION_FIELDS = (
     "title",
     "noai",
@@ -14,7 +14,11 @@ UPLOAD_DESCRIPTION_FIELDS = (
     "social",
     "contests",
     "user",
+    "email",
     "star",
+    "width",
+    "height",
+    "destination",
 )
 DEFAULT_FIELD_VALUES = {
     "title": "Test Sunset Photo",
@@ -23,7 +27,11 @@ DEFAULT_FIELD_VALUES = {
     "social": "@test_photographer",
     "contests": "Test contest entry",
     "user": "Test User",
+    "email": "test@example.com",
     "star": "4",
+    "width": "1400",
+    "height": "1060",
+    "destination": "projection",
 }
 
 
@@ -43,11 +51,12 @@ def main():
         help="multipart form field name (default: image)",
     )
     for field in UPLOAD_DESCRIPTION_FIELDS:
-        help_text = (
-            "star form field (1-5)"
-            if field == "star"
-            else f"{field} form field (max 512 characters)"
-        )
+        if field == "star":
+            help_text = "star form field (1-5)"
+        elif field in ("width", "height"):
+            help_text = f"{field} form field (1-1400)"
+        else:
+            help_text = f"{field} form field (max 512 characters)"
         parser.add_argument(
             f"--{field}",
             default=DEFAULT_FIELD_VALUES[field],

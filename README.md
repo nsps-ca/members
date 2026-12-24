@@ -33,6 +33,8 @@ At the end you of setup, in the same directory as this `README.md` you should ha
 
 1. an `.env` containing values for `FLASK_SECRET_KEY`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_REDIRECT_URI` and `GOOGLE_FOLDER_ID`
 
+The `/upload` endpoint supports CORS. By default it accepts requests from any origin (`*`). To restrict it, set `CORS_ALLOWED_ORIGINS` to a comma-separated list of allowed origins, for example `CORS_ALLOWED_ORIGINS=https://example.com,https://app.example.com`.
+
 ### Running
 
 ```

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 from urllib.parse import quote
@@ -26,7 +27,11 @@ UPLOAD_DESCRIPTION_FIELDS = (
     "social",
     "contests",
     "user",
+    "email",
     "star",
+    "width",
+    "height",
+    "destination",
 )
 MAX_FIELD_LENGTH = 512
 MAX_PROPERTY_BYTES = 124
@@ -34,6 +39,9 @@ STAR_RE = re.compile(r"[1-5]")
 
 # Drive ids are opaque; only ever interpolate ones that look like ids.
 DRIVE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,200}")
+DESTINATIONS_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "destinations.json"
+)
 
 DOWNLOAD_EXPORTS = {
     "application/vnd.google-apps.document": ("application/pdf", ".pdf"),
@@ -47,6 +55,10 @@ DOWNLOAD_EXPORTS = {
 
 
 class DriveNotFound(Exception):
+    pass
+
+
+class DestinationNotFound(Exception):
     pass
 
 
@@ -159,18 +171,44 @@ def upload_properties(fields):
     return properties
 
 
+def destination_folder(destination):
+    """Return the Drive folder id for a destination name in destinations.json."""
+
+    try:
+        with open(DESTINATIONS_FILE, encoding="utf-8") as f:
+            destinations = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"Could not load destinations.json: {e}") from e
+
+    key = (destination or "").strip().casefold()
+    if not key:
+        raise DestinationNotFound("Destination is required.")
+    for name, entry in destinations.items():
+        if name.strip().casefold() != key:
+            continue
+        folder_id = entry.get("destination") if isinstance(entry, dict) else entry
+        if not isinstance(folder_id, str) or not DRIVE_ID_RE.fullmatch(folder_id):
+            raise ValueError(f"Invalid destination folder id for: {destination}")
+        return folder_id
+
+    raise DestinationNotFound(f"Unknown destination: {destination}")
+
+
 def upload_file(drive, file, parent_id=None, fields=None):
-    """Upload a local file into parent_id, or GOOGLE_DRIVE_UPLOAD_ID if omitted."""
+    """Upload a local file into parent_id, or the configured destination folder."""
     if parent_id is None:
-        parent_id = GOOGLE_DRIVE_UPLOAD_ID
+        if fields is not None:
+            parent_id = destination_folder(fields.get("destination"))
     if parent_id and not DRIVE_ID_RE.fullmatch(parent_id):
         raise ValueError(f"Not a valid Drive folder id: {parent_id}")
 
     media = MediaFileUpload(file, resumable=True)
     body = {"name": os.path.basename(file)}
     description = upload_description(fields)
+    # Create a description from the fields.
     if description:
         body["description"] = description
+    # Add in as metadata on the files.
     properties = upload_properties(fields)
     if properties:
         body["appProperties"] = properties
